@@ -4,6 +4,8 @@ set -e
 
 LIBRESSL_VERSION="3.8.2"
 OPENSSH_VERSION="9.9p2"
+PACKAGE_REVISION="1"
+PACKAGE_VERSION="$OPENSSH_VERSION.$PACKAGE_REVISION"
 BUILD_DIR="$(pwd)"
 LIBRESSL_DIR="$BUILD_DIR/libressl-$LIBRESSL_VERSION"
 OPENSSH_DIR="$BUILD_DIR/openssh-$OPENSSH_VERSION"
@@ -14,12 +16,12 @@ download_file() {
     local url=$1
     local output=$2
     echo "Downloading $output..."
-    curl -L -o "$output" "$url" || curl -L -o "$output" "http${url#https}"
+    curl --fail --location --proto '=https' -o "$output" "$url"
 }
 
 if [ ! -f "libressl-$LIBRESSL_VERSION.tar.gz" ]
 then
-    download_file "http://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-$LIBRESSL_VERSION.tar.gz" \
+    download_file "https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-$LIBRESSL_VERSION.tar.gz" \
                   "libressl-$LIBRESSL_VERSION.tar.gz"
 fi
 
@@ -45,7 +47,7 @@ echo "LibreSSL built successfully"
 
 if [ ! -f "openssh-$OPENSSH_VERSION.tar.gz" ]
 then
-    download_file "http://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$OPENSSH_VERSION.tar.gz" \
+    download_file "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-$OPENSSH_VERSION.tar.gz" \
                   "openssh-$OPENSSH_VERSION.tar.gz"
 fi
 
@@ -118,6 +120,14 @@ then
     echo "ERROR: Failed to apply launchd patch to ssh-agent.c"
     exit 1
 fi
+
+echo "Patching host-key confirmation to reject invalid askpass responses..."
+if [ ! -f "$BUILD_DIR/ssh-askpass-confirm.patch" ]
+then
+    echo "ERROR: ssh-askpass-confirm.patch not found in $BUILD_DIR"
+    exit 1
+fi
+patch --batch -p0 < "$BUILD_DIR/ssh-askpass-confirm.patch"
 
 echo ""
 echo "Configuring OpenSSH..."
@@ -229,12 +239,13 @@ cat > "$BUILD_DIR/Distribution" << 'DIST_EOF'
     <choice id="Wowfunhappy.openssh" visible="false">
         <pkg-ref id="Wowfunhappy.openssh"/>
     </choice>
-    <pkg-ref id="Wowfunhappy.openssh" version="OPENSSH_VERSION_PLACEHOLDER" onConclusion="none">openssh-component.pkg</pkg-ref>
+    <pkg-ref id="Wowfunhappy.openssh" version="PACKAGE_VERSION_PLACEHOLDER" onConclusion="none">openssh-component.pkg</pkg-ref>
 </installer-gui-script>
 DIST_EOF
 
 # Replace version placeholder in Distribution file
-sed -i '' "s/OPENSSH_VERSION_PLACEHOLDER/$OPENSSH_VERSION/" "$BUILD_DIR/Distribution"
+sed -i '' -e "s/OPENSSH_VERSION_PLACEHOLDER/$OPENSSH_VERSION/" \
+    -e "s/PACKAGE_VERSION_PLACEHOLDER/$PACKAGE_VERSION/" "$BUILD_DIR/Distribution"
 
 cat > "$SCRIPTS_DIR/preinstall" << 'PREINSTALL_EOF'
 #!/bin/bash
@@ -265,7 +276,7 @@ pkgbuild \
     --root "$INSTALL_DIR" \
     --scripts "$SCRIPTS_DIR" \
     --identifier Wowfunhappy.openssh \
-    --version "$OPENSSH_VERSION" \
+    --version "$PACKAGE_VERSION" \
     --install-location / \
     "openssh-component.pkg"
 
@@ -273,12 +284,17 @@ productbuild \
     --distribution "$BUILD_DIR/Distribution" \
     --package-path "$BUILD_DIR" \
     --resources "$BUILD_DIR" \
-    "OpenSSH ${OPENSSH_VERSION} for Mavericks.pkg"
+    "OpenSSH ${OPENSSH_VERSION}-${PACKAGE_REVISION} for Mavericks.pkg"
 
 rm -f "openssh-component.pkg"
 
 echo ""
 echo "Build completed!"
+
+# Keep build products when requested so the exact binaries can be tested.
+if [ "${KEEP_BUILD_ARTIFACTS:-0}" = "1" ]; then
+    exit 0
+fi
 
 # Cleanup
 rm -rf "$LIBRESSL_DIR"
